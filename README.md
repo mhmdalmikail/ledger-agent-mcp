@@ -11,7 +11,7 @@ it reliable through validation, guardrails, bounded retries, and an automated ev
 
 ## Roadmap
 
-- [ ] **M1: Foundation:** MCP server with read-only tools (balance, transaction history)
+- [x] **M1: Foundation:** MCP server with read-only tools (balance, transaction history)
 - [ ] **M2: Strict inputs:** typed validation, structured errors, transfer tool with per-intent idempotency keys
 - [ ] **M3: Guardrails:** spending limits, account allowlist, human approval for large transfers
 - [ ] **M4: Reliability:** timeouts and bounded retries, tested against a flaky ledger
