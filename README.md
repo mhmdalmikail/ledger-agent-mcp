@@ -1,5 +1,7 @@
 # Ledger Agent MCP
 
+![CI](https://github.com/mhmdalmikail/ledger-agent-mcp/actions/workflows/ci.yml/badge.svg)
+
 An [MCP](https://modelcontextprotocol.io) server that lets AI agents operate a payment ledger **safely**.
 
 LLM agents retry when a tool call times out, misread instructions, and can be manipulated by text they
