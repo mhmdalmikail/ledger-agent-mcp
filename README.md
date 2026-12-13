@@ -14,7 +14,7 @@ it reliable through validation, guardrails, bounded retries, and an automated ev
 ## Roadmap
 
 - [x] **M1: Foundation:** MCP server with read-only tools (balance, transaction history)
-- [ ] **M2: Strict inputs:** typed validation, structured errors, transfer tool with per-intent idempotency keys
+- [x] **M2: Strict inputs:** typed validation, structured errors, transfer tool with per-intent idempotency keys
 - [ ] **M3: Guardrails:** spending limits, account allowlist, human approval for large transfers
 - [ ] **M4: Reliability:** timeouts and bounded retries, tested against a flaky ledger
 - [ ] **M5: Agent loop:** CLI agent using Claude through the MCP server
@@ -22,14 +22,56 @@ it reliable through validation, guardrails, bounded retries, and an automated ev
 - [ ] **M7: Safety tests:** prompt-injection attacks (e.g. instructions hidden in transfer memos)
 - [ ] **M8: Polish:** cost/latency reporting, demo, v1.0 release
 
-## Tools (so far)
+## Tools
 
-| Tool | Description |
+| Tool | Moves money | Description |
+|---|---|---|
+| `get_balance` | no | Current balance of an account |
+| `list_transactions` | no | Recent ledger entries for an account, newest first |
+| `transfer` | **yes** | Move money between accounts, exactly once per `intent_id` |
+
+Tools carry MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`) so clients can
+ask for confirmation before money moves.
+
+## Why agents can't double-pay
+
+An agent whose `transfer` call times out doesn't know whether the payment went through, and the
+natural reaction is to try again. Here, every payment carries an **`intent_id`** that the agent picks
+(e.g. `rent-dec-2026-bob`), and the server sends it to the ledger as the `Idempotency-Key`:
+
+| Agent does | Result |
 |---|---|
-| `get_balance` | Current balance of an account |
-| `list_transactions` | Recent ledger entries for an account, newest first |
+| Retries with the same `intent_id` and same details | Original receipt returned with `status: "already_completed"`; no second payment |
+| Reuses an `intent_id` for a different payment | `intent_id_reused` error; nothing moves |
+| Uses a new `intent_id` | A new payment |
 
-All tools are read-only in this milestone.
+## Strict inputs
+
+LLMs make predictable mistakes, so inputs are validated before anything reaches the ledger:
+
+- `amount_cents: 10.5` (dollars instead of cents) is **rejected, not rounded**; `"2500"` as a string is rejected too.
+- Currencies must be ISO codes (`USD`, not `usd`); account ids must be UUIDs.
+- Zero, negative, and absurdly large amounts are rejected, and so is paying an account from itself.
+
+The test suite checks that none of these invalid calls ever reaches the ledger.
+
+## Structured errors
+
+Every error is JSON the agent can act on, never a stack trace:
+
+```json
+{"error": {"code": "ledger_unavailable", "message": "Ledger returned HTTP 503.",
+           "retryable": true, "hint": "Retry with the SAME intent_id. It is safe: the payment cannot happen twice."}}
+```
+
+| Code | Retryable | Meaning |
+|---|---|---|
+| `invalid_request` | no | Arguments are wrong |
+| `account_not_found` | no | Unknown account id; the agent should ask, not guess |
+| `insufficient_funds` | no | Balance too low; don't retry or split the payment |
+| `currency_mismatch` | no | Accounts or transfer use different currencies |
+| `intent_id_reused` | no | Same `intent_id` used for a different payment |
+| `ledger_unavailable` | **yes** | Safe to retry with the same `intent_id` |
 
 ## Run it
 
