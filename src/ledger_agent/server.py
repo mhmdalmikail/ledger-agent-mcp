@@ -6,10 +6,10 @@ from uuid import UUID
 
 import httpx
 from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
+from .errors import AgentError
 from .ledger_client import LedgerClient, LedgerError
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False)
@@ -55,7 +55,7 @@ def build_server(ledger: LedgerClient) -> MCPServer:
             return await coro
         except LedgerError as exc:
             # Agents get a short, actionable message, never a stack trace.
-            raise ToolError(f"{exc.code}: {exc}") from exc
+            raise AgentError(exc.code, str(exc)) from exc
 
     @server.tool(annotations=READ_ONLY)
     async def get_balance(account_id: Annotated[UUID, Field(description="Account UUID")]) -> Balance:

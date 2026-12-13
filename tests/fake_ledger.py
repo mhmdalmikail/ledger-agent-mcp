@@ -1,5 +1,6 @@
 """In-memory stand-in for the idempotent-ledger HTTP API."""
 
+import json
 import re
 
 import httpx
@@ -38,3 +39,10 @@ class FakeLedger:
             account = self.accounts.get(m[1])
             return httpx.Response(200, json=account) if account else httpx.Response(404)
         return httpx.Response(404)
+
+
+def tool_error(result) -> dict:
+    """Extract the structured error from a failed tool result (MCP prefixes the text with context)."""
+    assert result.is_error, "expected the tool call to fail"
+    text = result.content[0].text
+    return json.loads(text[text.index("{"):])["error"]

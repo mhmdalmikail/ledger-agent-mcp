@@ -4,7 +4,7 @@ from mcp import Client
 
 from ledger_agent.ledger_client import LedgerClient
 from ledger_agent.server import build_server, format_amount
-from tests.fake_ledger import FakeLedger
+from tests.fake_ledger import FakeLedger, tool_error
 
 pytestmark = pytest.mark.anyio
 
@@ -53,7 +53,10 @@ async def test_list_transactions_newest_first_and_limited(client):
 async def test_unknown_account_returns_clean_error(client):
     result = await client.call_tool("get_balance", {"account_id": MISSING})
     assert result.is_error
-    assert "account_not_found" in result.content[0].text
+    error = tool_error(result)
+    assert error["code"] == "account_not_found"
+    assert error["retryable"] is False
+    assert "Never invent" in error["hint"]
 
 
 async def test_invalid_input_is_rejected_before_calling_ledger(client, ledger):
@@ -67,8 +70,9 @@ async def test_invalid_input_is_rejected_before_calling_ledger(client, ledger):
 async def test_ledger_outage_is_reported(client, ledger):
     ledger.fail_with = 503
     result = await client.call_tool("get_balance", {"account_id": ALICE})
-    assert result.is_error
-    assert "ledger_unavailable" in result.content[0].text
+    error = tool_error(result)
+    assert error["code"] == "ledger_unavailable"
+    assert error["retryable"] is True
 
 
 async def test_pagination_reads_every_page(ledger):
