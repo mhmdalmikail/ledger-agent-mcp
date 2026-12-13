@@ -1,4 +1,4 @@
-"""MCP server exposing the ledger to AI agents. Milestone 1: read-only tools."""
+"""MCP server exposing the ledger to AI agents."""
 
 import os
 from typing import Annotated
@@ -13,10 +13,26 @@ from .errors import AgentError
 from .ledger_client import LedgerClient, LedgerError
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False)
+# Moves money, but repeating a call with the same intent_id is safe, so it is still idempotent.
+MOVES_MONEY = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False)
+
+MAX_TRANSFER_CENTS = 100_000_000  # absolute sanity cap (1,000,000.00); business limits arrive in M3
+
+IntentId = Annotated[str, Field(
+    pattern=r"^[a-z0-9][a-z0-9-]{7,63}$",
+    description="Your own id for THIS payment, e.g. 'rent-dec-2026-alice'. 8-64 chars: a-z, 0-9, '-'. "
+                "Reuse the same intent_id when retrying the same payment; use a new one for a new payment.",
+)]
+Cents = Annotated[int, Field(
+    strict=True, gt=0, le=MAX_TRANSFER_CENTS,
+    description="Whole number of cents. 10.50 USD is 1050. Decimals are rejected, never rounded.",
+)]
+Currency = Annotated[str, Field(pattern=r"^[A-Z]{3}$", description="ISO 4217 code, e.g. USD")]
 
 INSTRUCTIONS = """Tools for a double-entry payment ledger.
 Amounts are integers in minor units (cents): 1050 means 10.50.
-Account ids are UUIDs; never guess one. Ask the user if you don't have it."""
+Account ids are UUIDs; never guess one. Ask the user if you don't have it.
+Errors are JSON with `code`, `retryable` and `hint`; follow the hint."""
 
 
 def format_amount(cents: int, currency: str) -> str:
@@ -47,8 +63,19 @@ class Transactions(BaseModel):
     total_entries: int
 
 
+class TransferReceipt(BaseModel):
+    transfer_id: str
+    status: str = Field(description="'completed', or 'already_completed' if this intent_id was processed before")
+    from_account_id: str
+    to_account_id: str
+    amount_cents: int
+    amount: str
+    currency: str
+    created_at: str
+
+
 def build_server(ledger: LedgerClient) -> MCPServer:
-    server = MCPServer(name="ledger", instructions=INSTRUCTIONS, version="0.1.0")
+    server = MCPServer(name="ledger", instructions=INSTRUCTIONS, version="0.2.0")
 
     async def call(coro):
         try:
@@ -95,6 +122,35 @@ def build_server(ledger: LedgerClient) -> MCPServer:
                 for e in recent
             ],
             total_entries=len(entries),
+        )
+
+    @server.tool(annotations=MOVES_MONEY)
+    async def transfer(
+        intent_id: IntentId,
+        from_account_id: Annotated[UUID, Field(description="Account the money leaves")],
+        to_account_id: Annotated[UUID, Field(description="Account the money arrives in")],
+        amount_cents: Cents,
+        currency: Currency,
+    ) -> TransferReceipt:
+        """Move money between two accounts.
+
+        Exactly-once: if the call times out or fails with a retryable error, call again with the SAME
+        intent_id. The ledger guarantees the payment happens at most once per intent_id.
+        """
+        if from_account_id == to_account_id:
+            raise AgentError("invalid_request", "from_account_id and to_account_id must be different accounts.")
+        body = {"from_account_id": str(from_account_id), "to_account_id": str(to_account_id),
+                "amount_cents": amount_cents, "currency": currency}
+        result, replayed = await call(ledger.create_transfer(f"agent-intent:{intent_id}", body))
+        return TransferReceipt(
+            transfer_id=result["id"],
+            status="already_completed" if replayed else "completed",
+            from_account_id=result["from_account_id"],
+            to_account_id=result["to_account_id"],
+            amount_cents=result["amount_cents"],
+            amount=format_amount(result["amount_cents"], result["currency"]),
+            currency=result["currency"],
+            created_at=result["created_at"],
         )
 
     return server

@@ -12,6 +12,8 @@ class FakeLedger:
         self.entries: dict[str, list[dict]] = {}
         self.fail_with: int | None = None  # set to e.g. 503 to simulate an outage
         self._next_entry = 1
+        self.idempotency: dict[str, tuple[str, int, dict]] = {}  # key -> (body fingerprint, status, response)
+        self.transfer_posts = 0  # how many POST /transfers reached the ledger
 
     def add_account(self, account_id: str, name: str, balance_cents: int = 0, currency: str = "USD") -> None:
         self.accounts[account_id] = {"id": account_id, "name": name, "currency": currency,
@@ -28,6 +30,8 @@ class FakeLedger:
         if self.fail_with:
             return httpx.Response(self.fail_with)
         path = request.url.path
+        if request.method == "POST" and path == "/transfers":
+            return self._transfer(request)
         if m := re.fullmatch(r"/accounts/([^/]+)/entries", path):
             if m[1] not in self.accounts:
                 return httpx.Response(404)
@@ -39,6 +43,39 @@ class FakeLedger:
             account = self.accounts.get(m[1])
             return httpx.Response(200, json=account) if account else httpx.Response(404)
         return httpx.Response(404)
+
+    def _transfer(self, request: httpx.Request) -> httpx.Response:
+        """Mirrors idempotent-ledger: stored responses (including rejections) are replayed per key."""
+        self.transfer_posts += 1
+        key = request.headers["Idempotency-Key"]
+        body = json.loads(request.content)
+        fingerprint = json.dumps(body, sort_keys=True)
+        if key in self.idempotency:
+            stored_fp, status, response = self.idempotency[key]
+            if stored_fp != fingerprint:
+                return _error(422, "idempotency_key_reused", "Key used with a different body.")
+            return httpx.Response(status, json=response, headers={"Idempotent-Replayed": "true"})
+
+        src, dst = self.accounts.get(body["from_account_id"]), self.accounts.get(body["to_account_id"])
+        if not src or not dst:
+            status, response = 404, {"error": {"code": "account_not_found", "message": "Unknown account."}}
+        elif not (src["currency"] == dst["currency"] == body["currency"]):
+            status, response = 422, {"error": {"code": "currency_mismatch", "message": "Currency mismatch."}}
+        elif src["balance_cents"] < body["amount_cents"]:
+            status, response = 422, {"error": {"code": "insufficient_funds", "message": "Balance too low."}}
+        else:
+            transfer_id = f"tr-{len(self.idempotency) + 1}"
+            src["balance_cents"] -= body["amount_cents"]
+            dst["balance_cents"] += body["amount_cents"]
+            self.add_entry(src["id"], -body["amount_cents"], transfer_id)
+            self.add_entry(dst["id"], body["amount_cents"], transfer_id)
+            status, response = 201, {**body, "id": transfer_id, "created_at": "2026-12-13T12:00:00Z"}
+        self.idempotency[key] = (fingerprint, status, response)
+        return httpx.Response(status, json=response)
+
+
+def _error(status: int, code: str, message: str) -> httpx.Response:
+    return httpx.Response(status, json={"error": {"code": code, "message": message}})
 
 
 def tool_error(result) -> dict:

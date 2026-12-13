@@ -29,10 +29,10 @@ async def client(ledger):
     await http.aclose()
 
 
-async def test_tools_are_listed_as_read_only(client):
+async def test_read_tools_are_marked_read_only(client):
     tools = {t.name: t for t in (await client.list_tools()).tools}
-    assert set(tools) == {"get_balance", "list_transactions"}
-    assert all(t.annotations.read_only_hint for t in tools.values())
+    assert tools["get_balance"].annotations.read_only_hint
+    assert tools["list_transactions"].annotations.read_only_hint
 
 
 async def test_get_balance(client):
