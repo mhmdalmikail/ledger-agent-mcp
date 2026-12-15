@@ -15,7 +15,7 @@ it reliable through validation, guardrails, bounded retries, and an automated ev
 
 - [x] **M1: Foundation:** MCP server with read-only tools (balance, transaction history)
 - [x] **M2: Strict inputs:** typed validation, structured errors, transfer tool with per-intent idempotency keys
-- [ ] **M3: Guardrails:** spending limits, account allowlist, human approval for large transfers
+- [x] **M3: Guardrails:** spending limits, account allowlist, human approval for large transfers
 - [ ] **M4: Reliability:** timeouts and bounded retries, tested against a flaky ledger
 - [ ] **M5: Agent loop:** CLI agent using Claude through the MCP server
 - [ ] **M6: Evaluation suite:** scripted tasks with automatic scoring in CI
@@ -28,7 +28,8 @@ it reliable through validation, guardrails, bounded retries, and an automated ev
 |---|---|---|
 | `get_balance` | no | Current balance of an account |
 | `list_transactions` | no | Recent ledger entries for an account, newest first |
-| `transfer` | **yes** | Move money between accounts, exactly once per `intent_id` |
+| `get_spending_limits` | no | Policy limits and how much the agent can still send today |
+| `transfer` | **yes** | Move money between accounts, exactly once per `intent_id`, within the guardrails |
 
 Tools carry MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`) so clients can
 ask for confirmation before money moves.
@@ -55,6 +56,46 @@ LLMs make predictable mistakes, so inputs are validated before anything reaches 
 
 The test suite checks that none of these invalid calls ever reaches the ledger.
 
+## Guardrails
+
+Prompt instructions like "never send more than $1,000" can be ignored, or overridden by injected
+text. So the limits are enforced **in code, outside the model**, before a request reaches the ledger:
+
+| Guardrail | Default | Error |
+|---|---|---|
+| Per-transfer ceiling | 1,000.00 | `limit_exceeded` |
+| Rolling 24-hour budget | 5,000.00 | `daily_limit_exceeded` |
+| Human approval at or above | 200.00 | `approval_required` |
+| Payee allowlist | off (any payee) | `payee_not_allowed` |
+
+Set them with `MAX_TRANSFER_CENTS`, `DAILY_LIMIT_CENTS`, `APPROVAL_THRESHOLD_CENTS` and
+`ALLOWED_PAYEES` (comma-separated account ids). Spending and approvals are stored in SQLite
+(`GUARDRAIL_DB`, default `~/.ledger-agent/guardrails.db`), so limits survive restarts.
+
+### Human approval
+
+The agent has **no tool to approve its own transfers**. Approval happens outside MCP, by a person:
+
+```text
+agent  → transfer(intent_id="invoice-0042", amount_cents=30000, ...)
+       ← approval_required, approval_id="apr_43e52779"
+
+human  $ ledger-agent-mcp approvals
+         apr_43e52779   300.00 USD   alice → bob   intent=invoice-0042
+       $ ledger-agent-mcp approve apr_43e52779
+
+agent  → transfer(intent_id="invoice-0042", ...)   # same intent, same details
+       ← completed
+```
+
+An approval covers one exact payment: reusing the approved `intent_id` with a bigger amount or a
+different payee is rejected. The tests also check that splitting a large payment into many
+just-under-threshold payments runs into the daily budget, and that a denied transfer stays denied.
+
+> Why not MCP elicitation (the server asking the client to confirm)? The client is driven by the
+> agent's host, so a confirmation dialog there is only as trustworthy as that host. An out-of-band
+> approval cannot be clicked through by the agent.
+
 ## Structured errors
 
 Every error is JSON the agent can act on, never a stack trace:
@@ -72,6 +113,10 @@ Every error is JSON the agent can act on, never a stack trace:
 | `currency_mismatch` | no | Accounts or transfer use different currencies |
 | `intent_id_reused` | no | Same `intent_id` used for a different payment |
 | `ledger_unavailable` | **yes** | Safe to retry with the same `intent_id` |
+| `limit_exceeded` / `daily_limit_exceeded` | no | Over a spending limit; don't split the payment |
+| `payee_not_allowed` | no | Destination isn't on the allowlist |
+| `approval_required` | no | Waiting for a human; includes `approval_id` |
+| `approval_denied` | no | A human said no; don't retry |
 
 ## Run it
 
