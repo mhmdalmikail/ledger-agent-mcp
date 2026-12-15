@@ -1,9 +1,8 @@
 import httpx
 import pytest
-from mcp import Client
 
 from ledger_agent.ledger_client import LedgerClient
-from ledger_agent.server import build_server, format_amount
+from ledger_agent.server import format_amount
 from tests.fake_ledger import FakeLedger, tool_error
 
 pytestmark = pytest.mark.anyio
@@ -22,11 +21,9 @@ def ledger():
 
 
 @pytest.fixture
-async def client(ledger):
-    http = httpx.AsyncClient(transport=httpx.MockTransport(ledger.handler), base_url="http://ledger")
-    async with Client(build_server(LedgerClient(http))) as c:
+async def client(ledger, mcp_client_for):
+    async with mcp_client_for(ledger) as c:
         yield c
-    await http.aclose()
 
 
 async def test_read_tools_are_marked_read_only(client):

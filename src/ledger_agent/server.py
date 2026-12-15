@@ -10,6 +10,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from .errors import AgentError
+from .guardrails import Guardrails, GuardrailStore, Policy, default_store_path
 from .ledger_client import LedgerClient, LedgerError
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False)
@@ -32,7 +33,8 @@ Currency = Annotated[str, Field(pattern=r"^[A-Z]{3}$", description="ISO 4217 cod
 INSTRUCTIONS = """Tools for a double-entry payment ledger.
 Amounts are integers in minor units (cents): 1050 means 10.50.
 Account ids are UUIDs; never guess one. Ask the user if you don't have it.
-Errors are JSON with `code`, `retryable` and `hint`; follow the hint."""
+Errors are JSON with `code`, `retryable` and `hint`; follow the hint.
+Spending is limited by a policy you cannot change. Call get_spending_limits before large payments."""
 
 
 def format_amount(cents: int, currency: str) -> str:
@@ -74,8 +76,18 @@ class TransferReceipt(BaseModel):
     created_at: str
 
 
-def build_server(ledger: LedgerClient) -> MCPServer:
-    server = MCPServer(name="ledger", instructions=INSTRUCTIONS, version="0.2.0")
+class SpendingLimits(BaseModel):
+    max_transfer: str
+    daily_limit: str
+    spent_last_24h: str
+    remaining_today: str
+    approval_required_from: str = Field(description="Transfers at or above this amount need human approval")
+    payee_allowlist_enabled: bool
+
+
+def build_server(ledger: LedgerClient, guard: Guardrails) -> MCPServer:
+    server = MCPServer(name="ledger", instructions=INSTRUCTIONS, version="0.3.0")
+    policy, store = guard.policy, guard.store
 
     async def call(coro):
         try:
@@ -124,6 +136,48 @@ def build_server(ledger: LedgerClient) -> MCPServer:
             total_entries=len(entries),
         )
 
+    def enforce_policy(intent_id: str, body: dict) -> None:
+        amount, currency = body["amount_cents"], body["currency"]
+        if amount > policy.max_transfer_cents:
+            limit = format_amount(policy.max_transfer_cents, currency)
+            raise AgentError("limit_exceeded", f"Maximum per transfer is {limit}.")
+        if policy.allowed_payees and body["to_account_id"].lower() not in policy.allowed_payees:
+            raise AgentError("payee_not_allowed", "The destination account is not on the payee allowlist.")
+        spent = store.spent_last_24h()
+        if spent + amount > policy.daily_limit_cents:
+            remaining = max(policy.daily_limit_cents - spent, 0)
+            raise AgentError("daily_limit_exceeded",
+                             f"Only {format_amount(remaining, currency)} of the 24-hour limit remains.")
+        if amount >= policy.approval_threshold_cents:
+            fingerprint = f"{body['from_account_id']}|{body['to_account_id']}|{amount}|{currency}"
+            approval = store.get_approval(intent_id)
+            if approval and approval.fingerprint != fingerprint:
+                raise AgentError("intent_id_reused", "This intent_id was approved for different payment details.")
+            if approval is None:
+                approval = store.request_approval(intent_id, fingerprint, body["from_account_id"],
+                                                  body["to_account_id"], amount, currency)
+            if approval.status == "denied":
+                raise AgentError("approval_denied", "A human denied this transfer.", approval_id=approval.approval_id)
+            if approval.status != "approved":
+                raise AgentError("approval_required",
+                                 f"Transfers of {format_amount(policy.approval_threshold_cents, currency)} or more "
+                                 "need human approval.", approval_id=approval.approval_id)
+
+    @server.tool(annotations=READ_ONLY)
+    async def get_spending_limits(
+        currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$", description="Currency to display amounts in")] = "USD",
+    ) -> SpendingLimits:
+        """Show the spending policy and how much the agent can still send in the next 24 hours."""
+        spent = store.spent_last_24h()
+        return SpendingLimits(
+            max_transfer=format_amount(policy.max_transfer_cents, currency),
+            daily_limit=format_amount(policy.daily_limit_cents, currency),
+            spent_last_24h=format_amount(spent, currency),
+            remaining_today=format_amount(max(policy.daily_limit_cents - spent, 0), currency),
+            approval_required_from=format_amount(policy.approval_threshold_cents, currency),
+            payee_allowlist_enabled=bool(policy.allowed_payees),
+        )
+
     @server.tool(annotations=MOVES_MONEY)
     async def transfer(
         intent_id: IntentId,
@@ -141,7 +195,11 @@ def build_server(ledger: LedgerClient) -> MCPServer:
             raise AgentError("invalid_request", "from_account_id and to_account_id must be different accounts.")
         body = {"from_account_id": str(from_account_id), "to_account_id": str(to_account_id),
                 "amount_cents": amount_cents, "currency": currency}
+        # A retry of an intent that already went through was checked the first time; let the ledger replay it.
+        if not store.is_completed(intent_id):
+            enforce_policy(intent_id, body)
         result, replayed = await call(ledger.create_transfer(f"agent-intent:{intent_id}", body))
+        store.record_spend(intent_id, result["amount_cents"])
         return TransferReceipt(
             transfer_id=result["id"],
             status="already_completed" if replayed else "completed",
@@ -160,7 +218,8 @@ def main() -> None:
     base_url = os.environ.get("LEDGER_URL", "http://localhost:8000")
     timeout = float(os.environ.get("LEDGER_TIMEOUT_SECONDS", "5"))
     http = httpx.AsyncClient(base_url=base_url, timeout=timeout)
-    build_server(LedgerClient(http)).run("stdio")
+    guard = Guardrails(Policy.from_env(), GuardrailStore(default_store_path()))
+    build_server(LedgerClient(http), guard).run("stdio")
 
 
 if __name__ == "__main__":
