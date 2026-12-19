@@ -10,7 +10,15 @@ class FakeLedger:
     def __init__(self):
         self.accounts: dict[str, dict] = {}
         self.entries: dict[str, list[dict]] = {}
-        self.fail_with: int | None = None  # set to e.g. 503 to simulate an outage
+        self.fail_with: int | None = None  # set to e.g. 503 to simulate a lasting outage
+        # One-shot faults, consumed one per request in order:
+        #   "503" / "502" / "504"  return that status without processing
+        #   "429"                  rate limited, with Retry-After: 1
+        #   "timeout"              the request times out before the ledger sees it
+        #   "connect_error"        the connection is refused
+        #   "lost_response"        the ledger PROCESSES the request, then the response is lost (timeout)
+        self.faults: list[str] = []
+        self.requests = 0
         self._next_entry = 1
         self.idempotency: dict[str, tuple[str, int, dict]] = {}  # key -> (body fingerprint, status, response)
         self.transfer_posts = 0  # how many POST /transfers reached the ledger
@@ -27,8 +35,24 @@ class FakeLedger:
         self._next_entry += 1
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests += 1
+        fault = self.faults.pop(0) if self.faults else None
+        if fault == "timeout":
+            raise httpx.ReadTimeout("simulated timeout", request=request)
+        if fault == "connect_error":
+            raise httpx.ConnectError("simulated connection refused", request=request)
+        if fault == "429":
+            return httpx.Response(429, headers={"Retry-After": "1"})
+        if fault and fault.isdigit():
+            return httpx.Response(int(fault))
         if self.fail_with:
             return httpx.Response(self.fail_with)
+        response = self._route(request)
+        if fault == "lost_response":
+            raise httpx.ReadTimeout("simulated lost response", request=request)
+        return response
+
+    def _route(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if request.method == "POST" and path == "/transfers":
             return self._transfer(request)

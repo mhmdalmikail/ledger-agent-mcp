@@ -1,6 +1,8 @@
 """MCP server exposing the ledger to AI agents."""
 
+import logging
 import os
+import sys
 from typing import Annotated
 from uuid import UUID
 
@@ -11,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from .errors import AgentError
 from .guardrails import Guardrails, GuardrailStore, Policy, default_store_path
-from .ledger_client import LedgerClient, LedgerError
+from .ledger_client import LedgerClient, LedgerError, RetryPolicy
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False)
 # Moves money, but repeating a call with the same intent_id is safe, so it is still idempotent.
@@ -74,6 +76,7 @@ class TransferReceipt(BaseModel):
     amount: str
     currency: str
     created_at: str
+    attempts: int = Field(description="HTTP attempts the server needed; >1 means it recovered from failures")
 
 
 class SpendingLimits(BaseModel):
@@ -198,7 +201,7 @@ def build_server(ledger: LedgerClient, guard: Guardrails) -> MCPServer:
         # A retry of an intent that already went through was checked the first time; let the ledger replay it.
         if not store.is_completed(intent_id):
             enforce_policy(intent_id, body)
-        result, replayed = await call(ledger.create_transfer(f"agent-intent:{intent_id}", body))
+        result, replayed, attempts = await call(ledger.create_transfer(f"agent-intent:{intent_id}", body))
         store.record_spend(intent_id, result["amount_cents"])
         return TransferReceipt(
             transfer_id=result["id"],
@@ -209,17 +212,26 @@ def build_server(ledger: LedgerClient, guard: Guardrails) -> MCPServer:
             amount=format_amount(result["amount_cents"], result["currency"]),
             currency=result["currency"],
             created_at=result["created_at"],
+            attempts=attempts,
         )
 
     return server
 
 
 def main() -> None:
+    # stdout carries the MCP protocol over stdio, so logs must go to stderr.
+    logging.basicConfig(stream=sys.stderr, level=os.environ.get("LOG_LEVEL", "INFO"),
+                        format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
     base_url = os.environ.get("LEDGER_URL", "http://localhost:8000")
-    timeout = float(os.environ.get("LEDGER_TIMEOUT_SECONDS", "5"))
+    read_timeout = float(os.environ.get("LEDGER_TIMEOUT_SECONDS", "5"))
+    # Fail fast on connect: a ledger that can't accept a connection in 2s is down, not slow.
+    timeout = httpx.Timeout(read_timeout, connect=2.0, pool=2.0)
+    retry = RetryPolicy(max_attempts=int(os.environ.get("LEDGER_MAX_ATTEMPTS", "3")))
     http = httpx.AsyncClient(base_url=base_url, timeout=timeout)
     guard = Guardrails(Policy.from_env(), GuardrailStore(default_store_path()))
-    build_server(LedgerClient(http), guard).run("stdio")
+    build_server(LedgerClient(http, retry=retry), guard).run("stdio")
 
 
 if __name__ == "__main__":
