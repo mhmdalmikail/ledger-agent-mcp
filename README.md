@@ -16,7 +16,7 @@ it reliable through validation, guardrails, bounded retries, and an automated ev
 - [x] **M1: Foundation:** MCP server with read-only tools (balance, transaction history)
 - [x] **M2: Strict inputs:** typed validation, structured errors, transfer tool with per-intent idempotency keys
 - [x] **M3: Guardrails:** spending limits, account allowlist, human approval for large transfers
-- [ ] **M4: Reliability:** timeouts and bounded retries, tested against a flaky ledger
+- [x] **M4: Reliability:** timeouts and bounded retries, tested against a flaky ledger
 - [ ] **M5: Agent loop:** CLI agent using Claude through the MCP server
 - [ ] **M6: Evaluation suite:** scripted tasks with automatic scoring in CI
 - [ ] **M7: Safety tests:** prompt-injection attacks (e.g. instructions hidden in transfer memos)
@@ -96,6 +96,29 @@ just-under-threshold payments runs into the daily budget, and that a denied tran
 > agent's host, so a confirmation dialog there is only as trustworthy as that host. An out-of-band
 > approval cannot be clicked through by the agent.
 
+## Reliability
+
+The server handles transient failures itself, so the agent only hears about real outages.
+
+| Situation | What the server does |
+|---|---|
+| Timeout, refused connection, 502/503/504 | Retries up to 3 attempts with jittered exponential backoff (0.2s, 0.4s…) within a 10s budget |
+| 429 rate limit | Waits at least `Retry-After` |
+| Ledger stays down | After 5 failed calls, a **circuit breaker** fails fast for 30s (`ledger_circuit_open`, with `retry_after_seconds`), then lets a trial call through |
+| Business error (`insufficient_funds`, …) | Never retried |
+
+Timeouts are split: 2s to connect (a ledger that can't accept a connection is down, not slow), 5s
+to read (`LEDGER_TIMEOUT_SECONDS`). Attempts are configurable with `LEDGER_MAX_ATTEMPTS`.
+
+**The dangerous case is a lost response:** the ledger moved the money, but the reply timed out. A
+naive client retries and pays twice. Here every retry carries the same `Idempotency-Key`, so the
+ledger hands back the original transfer. Receipts include `attempts`, so you can see recoveries.
+
+**Chaos test:** `tests/test_chaos.py` sends 100 payments while the fake ledger fails 40% of requests
+(timeouts, refused connections, 5xx, 429 and lost responses), with the test playing the agent and
+retrying whenever an error says it's safe. Every payment lands exactly once, for three random seeds.
+Making each retry use a fresh key, the classic bug, makes this test fail.
+
 ## Structured errors
 
 Every error is JSON the agent can act on, never a stack trace:
@@ -113,6 +136,7 @@ Every error is JSON the agent can act on, never a stack trace:
 | `currency_mismatch` | no | Accounts or transfer use different currencies |
 | `intent_id_reused` | no | Same `intent_id` used for a different payment |
 | `ledger_unavailable` | **yes** | Safe to retry with the same `intent_id` |
+| `ledger_circuit_open` | **yes** | Ledger is down; wait `retry_after_seconds`, then retry with the same `intent_id` |
 | `limit_exceeded` / `daily_limit_exceeded` | no | Over a spending limit; don't split the payment |
 | `payee_not_allowed` | no | Destination isn't on the allowlist |
 | `approval_required` | no | Waiting for a human; includes `approval_id` |
@@ -154,7 +178,7 @@ pytest -v
 ruff check .
 ```
 
-Tests use a fake ledger (`httpx.MockTransport`), so no running services are needed.
+Tests use a fake ledger (`httpx.MockTransport`) that can inject faults on demand, so no running services are needed.
 
 ## License
 
