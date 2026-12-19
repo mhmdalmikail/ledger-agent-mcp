@@ -97,7 +97,7 @@ def build_server(ledger: LedgerClient, guard: Guardrails) -> MCPServer:
             return await coro
         except LedgerError as exc:
             # Agents get a short, actionable message, never a stack trace.
-            raise AgentError(exc.code, str(exc)) from exc
+            raise AgentError(exc.code, str(exc), **exc.details) from exc
 
     @server.tool(annotations=READ_ONLY)
     async def get_balance(account_id: Annotated[UUID, Field(description="Account UUID")]) -> Balance:

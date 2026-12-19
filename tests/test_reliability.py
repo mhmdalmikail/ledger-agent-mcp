@@ -3,7 +3,7 @@
 import httpx
 import pytest
 
-from ledger_agent.ledger_client import LedgerClient, LedgerUnavailable, RetryPolicy
+from ledger_agent.ledger_client import CircuitBreaker, CircuitOpen, LedgerClient, LedgerUnavailable, RetryPolicy
 from tests.fake_ledger import FakeLedger, tool_error
 
 pytestmark = pytest.mark.anyio
@@ -109,3 +109,78 @@ def test_jitter_stays_within_bounds():
     waits = [policy.delay(attempt=2) for _ in range(200)]
     assert all(0.2 <= w <= 0.4 for w in waits)
     assert len({round(w, 4) for w in waits}) > 1, "waits are randomised"
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def direct_client(ledger, clock, threshold=3, cooldown=30.0) -> LedgerClient:
+    async def no_sleep(_):
+        pass
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(ledger.handler), base_url="http://ledger")
+    return LedgerClient(http, retry=RetryPolicy(max_attempts=2, jitter=False), sleep=no_sleep, clock=clock,
+                        breaker=CircuitBreaker(threshold=threshold, cooldown=cooldown, clock=clock))
+
+
+async def test_circuit_opens_after_repeated_failures_and_fails_fast(ledger):
+    clock = FakeClock()
+    client = direct_client(ledger, clock)
+    ledger.fail_with = 503
+    for _ in range(3):
+        with pytest.raises(LedgerUnavailable):
+            await client.get_account(ALICE)
+    assert client.breaker.state == "open"
+    calls_so_far = ledger.requests
+
+    with pytest.raises(CircuitOpen) as exc:
+        await client.get_account(ALICE)
+    assert ledger.requests == calls_so_far, "an open circuit doesn't touch the ledger"
+    assert exc.value.details["retry_after_seconds"] == 30
+
+
+async def test_circuit_trial_call_after_cooldown(ledger):
+    clock = FakeClock()
+    client = direct_client(ledger, clock)
+    ledger.fail_with = 503
+    for _ in range(3):
+        with pytest.raises(LedgerUnavailable):
+            await client.get_account(ALICE)
+
+    clock.now = 31
+    assert client.breaker.state == "half_open"
+    with pytest.raises(LedgerUnavailable):  # trial fails -> open again immediately
+        await client.get_account(ALICE)
+    assert client.breaker.state == "open"
+
+    clock.now = 62
+    ledger.fail_with = None
+    assert (await client.get_account(ALICE))["balance_cents"] == 10_000
+    assert client.breaker.state == "closed"
+
+
+async def test_success_resets_the_failure_count(ledger):
+    client = direct_client(ledger, FakeClock())
+    for _ in range(5):
+        ledger.faults = ["503", "503"]  # one failed call (both attempts fail)...
+        with pytest.raises(LedgerUnavailable):
+            await client.get_account(ALICE)
+        await client.get_account(ALICE)  # ...then a success
+    assert client.breaker.state == "closed"
+
+
+async def test_agent_is_told_how_long_to_wait(ledger, mcp_client_for):
+    async with mcp_client_for(ledger) as c:
+        ledger.fail_with = 503
+        for _ in range(5):
+            await c.call_tool("get_balance", {"account_id": ALICE})
+        error = tool_error(await c.call_tool("transfer", pay()))
+    assert error["code"] == "ledger_circuit_open"
+    assert error["retryable"] is True
+    assert 0 < error["retry_after_seconds"] <= 30
+    assert "delayed, not failed" in error["hint"]

@@ -17,6 +17,8 @@ ERROR_CATALOG: dict[str, tuple[bool, str]] = {
     "currency_mismatch": (False, "Both accounts and the transfer must use the same currency."),
     "intent_id_reused": (False, "This intent_id was used for a different payment. Use a new intent_id."),
     "ledger_unavailable": (True, "Retry with the SAME intent_id. It is safe: the payment cannot happen twice."),
+    "ledger_circuit_open": (True, "The ledger is down. Wait retry_after_seconds before retrying with the SAME "
+                                  "intent_id, and tell the user the payment is delayed, not failed."),
     "ledger_error": (False, "Unexpected ledger response. Report it to the user and stop."),
     # Guardrails
     "limit_exceeded": (False, "This amount is above the per-transfer limit. Tell the user; do not split it up."),

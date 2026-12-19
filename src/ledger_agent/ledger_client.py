@@ -48,6 +48,10 @@ class LedgerError(Exception):
 
     code = "ledger_error"
 
+    def __init__(self, message: str, **details):
+        super().__init__(message)
+        self.details = details  # extra fields passed through to the agent's structured error
+
 
 class AccountNotFound(LedgerError):
     code = "account_not_found"
@@ -55,6 +59,10 @@ class AccountNotFound(LedgerError):
 
 class LedgerUnavailable(LedgerError):
     code = "ledger_unavailable"
+
+
+class CircuitOpen(LedgerUnavailable):
+    code = "ledger_circuit_open"
 
 
 class InsufficientFunds(LedgerError):
@@ -78,6 +86,45 @@ _TRANSFER_ERRORS = {
 }
 
 
+class CircuitBreaker:
+    """Stops calling a ledger that is clearly down.
+
+    After `threshold` consecutive failed calls the circuit opens: calls fail instantly for `cooldown`
+    seconds instead of each one waiting through timeouts and retries. Then a call is let through as a
+    trial: success closes the circuit, failure re-opens it for another cooldown.
+    """
+
+    def __init__(self, threshold: int = 5, cooldown: float = 30.0, clock: Callable[[], float] = time.monotonic):
+        self.threshold, self.cooldown, self._clock = threshold, cooldown, clock
+        self.consecutive_failures = 0
+        self.opened_at: float | None = None
+
+    @property
+    def state(self) -> str:
+        if self.opened_at is None:
+            return "closed"
+        return "open" if self._clock() - self.opened_at < self.cooldown else "half_open"
+
+    def check(self) -> None:
+        if self.state == "open":
+            remaining = self.cooldown - (self._clock() - self.opened_at)
+            raise CircuitOpen(
+                f"Ledger is down ({self.consecutive_failures} failed calls in a row); not calling it for "
+                f"{remaining:.0f}s.", retry_after_seconds=round(remaining),
+            )
+
+    def record_success(self) -> None:
+        self.consecutive_failures = 0
+        self.opened_at = None
+
+    def record_failure(self) -> None:
+        self.consecutive_failures += 1
+        if self.consecutive_failures >= self.threshold:
+            if self.opened_at is None:
+                logger.error("circuit opened", extra={"failures": self.consecutive_failures})
+            self.opened_at = self._clock()
+
+
 class LedgerClient:
     def __init__(
         self,
@@ -85,14 +132,17 @@ class LedgerClient:
         retry: RetryPolicy | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] = time.monotonic,
+        breaker: CircuitBreaker | None = None,
     ):
         self._http = http
         self.retry = retry or RetryPolicy()
         self._sleep = sleep
         self._clock = clock
+        self.breaker = breaker or CircuitBreaker(clock=clock)
 
     async def _send(self, method: str, path: str, **kwargs) -> tuple[httpx.Response, int]:
         """Send with bounded retries. Returns (response, attempts) or raises LedgerUnavailable."""
+        self.breaker.check()
         started = self._clock()
         attempt = 0
         while True:
@@ -101,6 +151,10 @@ class LedgerClient:
             try:
                 resp = await self._http.request(method, path, **kwargs)
                 if resp.status_code not in RETRYABLE_STATUS:
+                    if resp.status_code >= 500:
+                        self.breaker.record_failure()
+                    else:
+                        self.breaker.record_success()
                     return resp, attempt
                 reason, retry_after = f"HTTP {resp.status_code}", _retry_after(resp)
             except httpx.TransportError as exc:  # connect errors and timeouts
@@ -115,6 +169,7 @@ class LedgerClient:
                                                                   "attempt": attempt, "reason": reason,
                                                                   "wait_s": round(wait, 3)})
             await self._sleep(wait)
+        self.breaker.record_failure()
         raise LedgerUnavailable(f"Ledger unavailable after {attempt} attempt(s): {reason}.")
 
     async def _get(self, path: str, **params) -> dict | list:
