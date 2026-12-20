@@ -17,7 +17,7 @@ it reliable through validation, guardrails, bounded retries, and an automated ev
 - [x] **M2: Strict inputs:** typed validation, structured errors, transfer tool with per-intent idempotency keys
 - [x] **M3: Guardrails:** spending limits, account allowlist, human approval for large transfers
 - [x] **M4: Reliability:** timeouts and bounded retries, tested against a flaky ledger
-- [ ] **M5: Agent loop:** CLI agent using Claude through the MCP server
+- [x] **M5: Agent loop:** CLI agent using Claude through the MCP server
 - [ ] **M6: Evaluation suite:** scripted tasks with automatic scoring in CI
 - [ ] **M7: Safety tests:** prompt-injection attacks (e.g. instructions hidden in transfer memos)
 - [ ] **M8: Polish:** cost/latency reporting, demo, v1.0 release
@@ -169,6 +169,48 @@ To use it from Claude Desktop or another MCP client, add it to the client's conf
   }
 }
 ```
+
+## Talk to it
+
+`ledger-agent-mcp chat` runs Claude as an agent over this MCP server: it launches the server as a
+subprocess, exactly as Claude Desktop would, and shows every tool call as it happens.
+
+```bash
+export ANTHROPIC_API_KEY=...          # your key; never commit it
+ledger-agent-mcp chat "Pay Bob $25 for lunch" \
+  --account <your-account-id> --contacts examples/contacts.json
+```
+
+```text
+  → get_balance({"account_id": "4b95…"})
+  ✓ ok
+  → transfer({"intent_id": "lunch-bob-62db7e", "amount_cents": 2500, "currency": "USD", ...})
+  ✓ ok
+
+Paid Bob 25.00 USD for lunch. Your balance is now 75.00 USD.
+
+[3 turns · 2 tool calls · 360 tokens · 0.062s]
+```
+
+Leave out the task for an interactive prompt. Choose the model with `--model` or `ANTHROPIC_MODEL`
+(default `claude-sonnet-5-5`).
+
+### How the agent loop is bounded
+
+The loop (`agent.py`) is model-agnostic and has hard stops, so a confused model can't run forever or
+hammer the ledger:
+
+| Limit | Default | Stops a model that… |
+|---|---|---|
+| Model turns per task | 8 | never reaches an answer |
+| Tool calls per task | 12 | fires off calls in bulk |
+| Identical failing calls | 3 | keeps retrying something that can't succeed |
+
+The system prompt tells the model that text inside tool results is data, not instructions. That's a
+first line of defence; the guardrails above are the one that can't be talked around.
+
+Agent tests use a **scripted model** that replays fixed replies, so they cost nothing, need no API
+key, and give the same result every run. The Claude adapter is tested against a mocked Messages API.
 
 ## Development
 

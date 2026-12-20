@@ -89,7 +89,7 @@ class SpendingLimits(BaseModel):
 
 
 def build_server(ledger: LedgerClient, guard: Guardrails) -> MCPServer:
-    server = MCPServer(name="ledger", instructions=INSTRUCTIONS, version="0.4.0")
+    server = MCPServer(name="ledger", instructions=INSTRUCTIONS, version="0.5.0")
     policy, store = guard.policy, guard.store
 
     async def call(coro):
