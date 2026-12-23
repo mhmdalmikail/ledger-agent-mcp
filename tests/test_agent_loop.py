@@ -4,8 +4,7 @@ import pytest
 
 from ledger_agent.agent import AgentLimits, build_system_prompt, run_agent
 from ledger_agent.guardrails import Policy
-from tests.fake_ledger import FakeLedger
-from tests.scripted_model import ScriptedModel, say, use
+from ledger_agent.testing import FakeLedger, ScriptedModel, say, use
 
 pytestmark = pytest.mark.anyio
 

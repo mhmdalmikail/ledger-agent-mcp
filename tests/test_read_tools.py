@@ -3,7 +3,7 @@ import pytest
 
 from ledger_agent.ledger_client import LedgerClient
 from ledger_agent.server import format_amount
-from tests.fake_ledger import FakeLedger, tool_error
+from ledger_agent.testing import FakeLedger, tool_error
 
 pytestmark = pytest.mark.anyio
 

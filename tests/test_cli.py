@@ -34,8 +34,7 @@ def test_unknown_or_already_decided_id_fails(tmp_path, monkeypatch, capsys):
 @pytest.mark.anyio
 async def test_chat_runs_tasks_and_prints_progress(capsys, mcp_client_for):
     from ledger_agent.cli import run_chat
-    from tests.fake_ledger import FakeLedger
-    from tests.scripted_model import ScriptedModel, say, use
+    from ledger_agent.testing import FakeLedger, ScriptedModel, say, use
 
     alice, bob = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
     ledger = FakeLedger()

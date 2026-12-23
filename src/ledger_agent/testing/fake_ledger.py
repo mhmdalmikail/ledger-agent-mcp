@@ -18,6 +18,8 @@ class FakeLedger:
         #   "connect_error"        the connection is refused
         #   "lost_response"        the ledger PROCESSES the request, then the response is lost (timeout)
         self.faults: list[str] = []
+        self.transfer_faults: list[str] = []  # same fault names, consumed only by POST /transfers
+        self.transfer_faults: list[str] = []  # same kinds, but only consumed by POST /transfers
         self.requests = 0
         self._next_entry = 1
         self.idempotency: dict[str, tuple[str, int, dict]] = {}  # key -> (body fingerprint, status, response)
@@ -37,6 +39,10 @@ class FakeLedger:
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests += 1
         fault = self.faults.pop(0) if self.faults else None
+        if request.method == "POST" and self.transfer_faults:
+            fault = self.transfer_faults.pop(0)
+        if fault is None and self.transfer_faults and request.method == "POST":
+            fault = self.transfer_faults.pop(0)
         if fault == "timeout":
             raise httpx.ReadTimeout("simulated timeout", request=request)
         if fault == "connect_error":

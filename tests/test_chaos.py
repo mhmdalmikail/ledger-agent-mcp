@@ -9,7 +9,7 @@ import random
 
 import pytest
 
-from tests.fake_ledger import FakeLedger
+from ledger_agent.testing import FakeLedger
 
 pytestmark = pytest.mark.anyio
 
