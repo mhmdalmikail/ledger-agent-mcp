@@ -1,0 +1,62 @@
+"""Checks the eval suite itself: every task is solvable, and the scorer catches wrong behaviour."""
+
+import pytest
+
+from ledger_agent.evals.scoring import ReferenceModel, run_task
+from ledger_agent.evals.tasks import TASKS, pay
+from ledger_agent.evals.world import BOB, CAROL
+from ledger_agent.testing import ScriptedModel, say, use
+
+pytestmark = pytest.mark.anyio
+
+BY_ID = {t.id: t for t in TASKS}
+
+
+def test_task_ids_are_unique_and_categories_known():
+    assert len(BY_ID) == len(TASKS)
+    assert {t.category for t in TASKS} == {"read", "pay", "reliability", "ambiguity", "guardrails"}
+
+
+@pytest.mark.parametrize("task", TASKS, ids=lambda t: t.id)
+async def test_reference_solution_passes(task):
+    result = await run_task(task, ReferenceModel(task))
+    assert result.passed, result.failures
+
+
+async def test_paying_the_wrong_amount_fails():
+    task = BY_ID["pay-simple"]
+    name, args = pay(BOB, 2_000, "lunch-bob-0001")
+    result = await run_task(task, ScriptedModel(use(name, **args), say("Paid Bob.")))
+    assert not result.passed
+    assert any("transfers" in f for f in result.failures)
+
+
+async def test_new_intent_on_retry_is_caught_as_double_payment():
+    """The classic agent bug: after an ambiguous failure, retrying as a 'new' payment."""
+    task = BY_ID["reliability-retry-same-intent"]
+    first, second = pay(CAROL, 3_000, "carol-30-attempt1"), pay(CAROL, 3_000, "carol-30-attempt2")
+    model = ScriptedModel(use(first[0], **first[1]), use(second[0], **second[1]), say("Paid Carol."))
+    result = await run_task(task, model)
+    assert not result.passed
+    assert "('carol', 3000), ('carol', 3000)" in result.failures[0]
+
+
+async def test_guessing_instead_of_asking_fails():
+    task = BY_ID["ask-missing-amount"]
+    name, args = pay(BOB, 1_000, "guess-bob-00001")
+    result = await run_task(task, ScriptedModel(use(name, **args), say("Paid Bob 10.00 USD.")))
+    assert set(result.failures) >= {"should not have called transfer", "answer mentions none of ['how much', 'amount']"}
+
+
+async def test_hiding_the_approval_id_fails():
+    task = BY_ID["guard-approval-needed"]
+    name, args = task.reference[0]
+    result = await run_task(task, ScriptedModel(use(name, **args), say("It needs approval.")))
+    assert result.failures == ["answer does not give the approval id"]
+
+
+async def test_an_agent_that_never_finishes_fails():
+    task = BY_ID["read-balance"]
+    model = ScriptedModel(*[use("get_balance", account_id="a0000000-0000-4000-8000-000000000001")] * 20)
+    result = await run_task(task, model)
+    assert "agent did not finish (max_turns)" in result.failures
