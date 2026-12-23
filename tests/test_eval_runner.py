@@ -1,0 +1,55 @@
+import json
+
+import pytest
+
+from ledger_agent.cli import main
+from ledger_agent.evals.runner import markdown_report, reference_model, run_suite, summarize
+from ledger_agent.evals.scoring import TaskResult
+from ledger_agent.evals.tasks import TASKS
+
+pytestmark = pytest.mark.anyio
+
+
+def fake(id, category, passed, seconds=1.0, failures=()):
+    return TaskResult(id, category, passed, list(failures), "done", 2, 1, 900, 100, seconds, "")
+
+
+def test_summary_and_report():
+    results = [fake("a", "pay", True), fake("b", "pay", False, 3.0, ["transfers: expected x | got y"]),
+               fake("c", "read", True)]
+    summary = summarize(results)
+    assert summary["pass_rate"] == 0.667
+    assert summary["by_category"]["pay"] == {"runs": 2, "pass_rate": 0.5}
+    assert summary["avg_tokens"] == 1_000
+    report = markdown_report("claude-test", summary, results)
+    assert "**2/3 passed (67%)**" in report
+    assert "| `b` | transfers: expected x / got y |" in report  # pipes escaped for the table
+
+
+async def test_suite_runs_repeats_and_keeps_task_order():
+    tasks = TASKS[:3]
+    results = await run_suite(tasks, reference_model, repeat=2, concurrency=3)
+    assert [r.id for r in results] == [t.id for t in tasks for _ in range(2)]
+    assert all(r.passed for r in results)
+
+
+def test_cli_reference_run_writes_reports(tmp_path, capsys):
+    code = main(["evals", "--reference", "--only", "pay-simple,guard-approval-needed", "--out", str(tmp_path)])
+    assert code == 0
+    data = json.loads((tmp_path / "results.json").read_text())
+    assert data["model"] == "reference" and data["summary"]["passed"] == 2
+    assert "2/2 passed" in (tmp_path / "report.md").read_text()
+    assert "✓ pay-simple" in capsys.readouterr().out
+
+
+def test_cli_fails_below_min_pass_rate(tmp_path, monkeypatch):
+    import ledger_agent.evals.runner as runner
+
+    monkeypatch.setattr(runner, "reference_model", lambda task: runner.ReferenceModel(TASKS[0]))  # wrong answers
+    code = main(["evals", "--reference", "--only", "pay-simple", "--min-pass-rate", "0.9", "--out", str(tmp_path)])
+    assert code == 1
+
+
+def test_cli_rejects_unknown_task_ids(capsys):
+    assert main(["evals", "--reference", "--only", "no-such-task"]) == 2
+    assert "Unknown task ids" in capsys.readouterr().err

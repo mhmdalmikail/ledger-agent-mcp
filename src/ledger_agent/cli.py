@@ -2,6 +2,7 @@
 
     ledger-agent-mcp                  run the MCP server over stdio (what MCP clients launch)
     ledger-agent-mcp chat "TASK"      let Claude do TASK through the server (needs ANTHROPIC_API_KEY)
+    ledger-agent-mcp evals            score an agent on the eval suite (--reference needs no API key)
     ledger-agent-mcp approvals        list transfers waiting for a human decision
     ledger-agent-mcp approve ID       approve one
     ledger-agent-mcp deny ID          deny one
@@ -15,6 +16,7 @@ import json
 import os
 import sys
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from .guardrails import GuardrailStore, default_store_path
 from .server import format_amount
@@ -29,6 +31,14 @@ def main(argv: list[str] | None = None) -> int:
     chat.add_argument("--account", help="your own account id (payments come from here)")
     chat.add_argument("--contacts", help="JSON file mapping names to account ids")
     chat.add_argument("--model", help="Claude model id (default: $ANTHROPIC_MODEL or claude-sonnet-5-5)")
+    evals = sub.add_parser("evals", help="run the eval suite")
+    evals.add_argument("--model", help="Claude model id (default: $ANTHROPIC_MODEL or claude-sonnet-5-5)")
+    evals.add_argument("--reference", action="store_true", help="replay reference solutions (no API key, free)")
+    evals.add_argument("--only", help="comma-separated task ids")
+    evals.add_argument("--repeat", type=int, default=1, help="run each task N times (models vary run to run)")
+    evals.add_argument("--concurrency", type=int, default=4)
+    evals.add_argument("--min-pass-rate", type=float, default=0.0, help="exit 1 below this rate, e.g. 0.9")
+    evals.add_argument("--out", default="eval-results", help="directory for results.json and report.md")
     sub.add_parser("approvals", help="list pending approval requests")
     for name in ("approve", "deny"):
         sub.add_parser(name, help=f"{name} a pending request").add_argument("approval_id")
@@ -42,6 +52,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "chat":
         return _chat(args)
+    if args.command == "evals":
+        return _evals(args)
 
     store = GuardrailStore(default_store_path())
     if args.command == "approvals":
@@ -133,6 +145,48 @@ def _chat(args) -> int:
     tasks = [args.task] if args.task else interactive()
     anyio.run(run_chat, tasks, ClaudeModel(model=args.model), system)
     return 0
+
+
+def _evals(args) -> int:
+    import anyio
+
+    from .evals.runner import reference_model, run_suite, summarize, write_report
+    from .evals.tasks import TASKS
+
+    tasks = TASKS
+    if args.only:
+        wanted = set(args.only.split(","))
+        tasks = [t for t in TASKS if t.id in wanted]
+        if unknown := wanted - {t.id for t in tasks}:
+            print(f"Unknown task ids: {', '.join(sorted(unknown))}", file=sys.stderr)
+            return 2
+
+    if args.reference:
+        model_name, make_model = "reference", reference_model
+    else:
+        if not os.environ.get("ANTHROPIC_API_KEY"):
+            print("Set ANTHROPIC_API_KEY, or use --reference.", file=sys.stderr)
+            return 2
+        from .claude_model import ClaudeModel
+
+        model_name = ClaudeModel(model=args.model, client=object()).model
+
+        def make_model(_task):
+            return ClaudeModel(model=args.model)
+
+    def progress(result):
+        mark = "✓" if result.passed else "✗"
+        print(f"  {mark} {result.id}" + ("" if result.passed else f": {'; '.join(result.failures)}"))
+
+    print(f"Running {len(tasks)} task(s) x{args.repeat} with {model_name}")
+    results = anyio.run(lambda: run_suite(tasks, make_model, args.repeat, args.concurrency, progress))
+    summary = summarize(results)
+    report = write_report(Path(args.out), model_name, summary, results)
+    print("\n" + report)
+    if step_summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(step_summary, "a") as fh:
+            fh.write(report)
+    return 0 if summary["pass_rate"] >= args.min_pass_rate else 1
 
 
 if __name__ == "__main__":

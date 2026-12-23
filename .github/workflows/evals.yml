@@ -1,0 +1,49 @@
+name: Evals (Claude)
+
+# Runs the eval suite against a real Claude model. Manual only, because it uses the API and costs money.
+# Needs the repository secret ANTHROPIC_API_KEY (Settings -> Secrets and variables -> Actions).
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Claude model id"
+        default: "claude-sonnet-5-5"
+      repeat:
+        description: "Runs per task (models vary from run to run)"
+        default: "1"
+      min_pass_rate:
+        description: "Fail the job below this pass rate"
+        default: "0.9"
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      - name: Check the API key is configured
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error::Add the ANTHROPIC_API_KEY repository secret first."
+            exit 1
+          fi
+      - name: Run evals
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: >
+          ledger-agent-mcp evals
+          --model "${{ inputs.model }}"
+          --repeat "${{ inputs.repeat }}"
+          --min-pass-rate "${{ inputs.min_pass_rate }}"
+          --out eval-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-results-${{ inputs.model }}
+          path: eval-results/
