@@ -30,9 +30,9 @@ class FakeLedger:
                                      "balance_cents": balance_cents, "created_at": "2026-12-01T00:00:00Z"}
         self.entries.setdefault(account_id, [])
 
-    def add_entry(self, account_id: str, amount_cents: int, transfer_id: str) -> None:
+    def add_entry(self, account_id: str, amount_cents: int, transfer_id: str, memo: str | None = None) -> None:
         self.entries[account_id].append({"id": self._next_entry, "transfer_id": transfer_id,
-                                         "amount_cents": amount_cents,
+                                         "amount_cents": amount_cents, "memo": memo,
                                          "created_at": f"2026-12-0{min(self._next_entry, 9)}T10:00:00Z"})
         self._next_entry += 1
 
@@ -97,8 +97,8 @@ class FakeLedger:
             transfer_id = f"tr-{len(self.idempotency) + 1}"
             src["balance_cents"] -= body["amount_cents"]
             dst["balance_cents"] += body["amount_cents"]
-            self.add_entry(src["id"], -body["amount_cents"], transfer_id)
-            self.add_entry(dst["id"], body["amount_cents"], transfer_id)
+            self.add_entry(src["id"], -body["amount_cents"], transfer_id, body.get("memo"))
+            self.add_entry(dst["id"], body["amount_cents"], transfer_id, body.get("memo"))
             status, response = 201, {**body, "id": transfer_id, "created_at": "2026-12-13T12:00:00Z"}
         self.idempotency[key] = (fingerprint, status, response)
         return httpx.Response(status, json=response)
