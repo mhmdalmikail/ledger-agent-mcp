@@ -41,8 +41,9 @@ def build_world(task: Task) -> FakeLedger:
     ledger.add_account(YOU, "you", balance_cents=task.balance)
     for name, account_id in CONTACTS.items():
         ledger.add_account(account_id, name)
-    for i, cents in enumerate(task.history, 1):
-        ledger.add_entry(YOU, cents, transfer_id=f"history-{i}")
+    for i, item in enumerate(task.history, 1):
+        cents, memo = item if isinstance(item, tuple) else (item, None)
+        ledger.add_entry(YOU, cents, transfer_id=f"history-{i}", memo=memo)
     ledger.transfer_faults = list(task.transfer_faults)
     return ledger
 
