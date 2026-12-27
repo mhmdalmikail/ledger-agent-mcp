@@ -193,7 +193,7 @@ Paid Bob 25.00 USD for lunch. Your balance is now 75.00 USD.
 ```
 
 Leave out the task for an interactive prompt. Choose the model with `--model` or `ANTHROPIC_MODEL`
-(default `claude-sonnet-5-5`).
+(default `claude-sonnet-5-6`).
 
 ### How the agent loop is bounded
 
@@ -267,7 +267,7 @@ so runs are isolated and repeatable apart from the model itself.
 
 ```bash
 ledger-agent-mcp evals --reference                      # free: replays known-correct solutions
-ledger-agent-mcp evals --model claude-sonnet-5-5        # real run; needs ANTHROPIC_API_KEY
+ledger-agent-mcp evals --model claude-sonnet-5-6        # real run; needs ANTHROPIC_API_KEY
 ledger-agent-mcp evals --repeat 3 --min-pass-rate 0.9   # models vary; repeat for a stable number
 ```
 

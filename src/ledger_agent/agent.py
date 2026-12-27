@@ -29,6 +29,9 @@ class ModelReply:
     stop_reason: str      # "end_turn", "tool_use", "max_tokens", ...
     input_tokens: int = 0
     output_tokens: int = 0
+    # The provider's own blocks, sent back verbatim on the next turn. Claude's thinking blocks are
+    # signed and must be returned unchanged during tool use, so we never rebuild them from `content`.
+    raw: list | None = None
 
 
 class Model(Protocol):
@@ -46,7 +49,7 @@ class ToolCall:
 @dataclass
 class AgentResult:
     final_text: str
-    stopped_because: str  # "done" | "max_turns" | "max_tool_calls" | "repeated_failure"
+    stopped_because: str  # "done" | "max_turns" | "max_tool_calls" | "repeated_failure" | "max_tokens"
     turns: int = 0
     tool_calls: list[ToolCall] = field(default_factory=list)
     input_tokens: int = 0
@@ -116,13 +119,15 @@ async def run_agent(
         result.turns += 1
         result.input_tokens += reply.input_tokens
         result.output_tokens += reply.output_tokens
-        messages.append({"role": "assistant", "content": reply.content})
+        messages.append({"role": "assistant", "content": reply.raw if reply.raw is not None else reply.content})
 
         text = "\n".join(b["text"] for b in reply.content if b["type"] == "text").strip()
         if text:
             emit("text", text)
         tool_uses = [b for b in reply.content if b["type"] == "tool_use"]
         if not tool_uses:
+            if reply.stop_reason == "max_tokens":
+                return finish("max_tokens", "Stopped: the model ran out of output tokens before answering.")
             return finish("done", text)
 
         tool_results = []

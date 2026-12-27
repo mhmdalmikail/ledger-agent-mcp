@@ -4,11 +4,11 @@ import os
 
 from .agent import ModelReply
 
-DEFAULT_MODEL = "claude-sonnet-5-5"
+DEFAULT_MODEL = "claude-sonnet-5-6"
 
 
 def _block(block) -> dict:
-    # Keep only the fields the API accepts back in the next request.
+    """A plain view of a block for the agent loop. What goes back to the API is the original block."""
     if block.type == "text":
         return {"type": "text", "text": block.text}
     if block.type == "tool_use":
@@ -17,7 +17,9 @@ def _block(block) -> dict:
 
 
 class ClaudeModel:
-    def __init__(self, model: str | None = None, max_tokens: int = 1024, client=None):
+    # Adaptive thinking counts toward max_tokens, so a small limit can end a reply before any text or tool
+    # call. 16,000 is the documented starting point for agents and stays under the non-streaming cap.
+    def __init__(self, model: str | None = None, max_tokens: int = 16_000, client=None):
         if client is None:
             import anthropic
 
@@ -36,4 +38,5 @@ class ClaudeModel:
             stop_reason=response.stop_reason,
             input_tokens=response.usage.input_tokens,
             output_tokens=response.usage.output_tokens,
+            raw=list(response.content),
         )
