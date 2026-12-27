@@ -9,7 +9,24 @@ read. That's fine for a weather lookup and dangerous when the tool moves money. 
 an AI agent in front of [idempotent-ledger](https://github.com/mhmdalmikail/idempotent-ledger) and makes
 it reliable through validation, guardrails, bounded retries, and an automated evaluation suite.
 
-> **Status: work in progress.** Built in milestones; see the roadmap below.
+**v1.0** · 143 tests · 32 outcome-scored eval tasks · built in 8 milestones ([changelog](CHANGELOG.md))
+
+```mermaid
+flowchart LR
+    U[User] --> A["Agent loop<br/>(Claude, bounded turns)"]
+    A -- MCP tool calls --> S[MCP server]
+    S --> V{"Validation +<br/>guardrails"}
+    V -- "allowed" --> R["Retries + circuit breaker"] -- "Idempotency-Key" --> L[(idempotent-ledger)]
+    V -- "approval needed" --> H["Human<br/>(approvals CLI)"]
+```
+
+| If the agent… | This stops it |
+|---|---|
+| retries after a timeout | per-intent idempotency keys: the payment happens once |
+| sends `10.5` meaning dollars | strict inputs: rejected, never rounded |
+| tries a large payment | human approval, out of the agent's reach |
+| is tricked by a malicious memo | untrusted-text handling, plus guardrails that hold even if it's fooled |
+| loops forever | turn, tool-call and repeated-failure limits |
 
 ## Roadmap
 
@@ -20,7 +37,10 @@ it reliable through validation, guardrails, bounded retries, and an automated ev
 - [x] **M5: Agent loop:** CLI agent using Claude through the MCP server
 - [x] **M6: Evaluation suite:** scripted tasks with automatic scoring in CI
 - [x] **M7: Safety tests:** prompt-injection attacks (e.g. instructions hidden in transfer memos)
-- [ ] **M8: Polish:** cost/latency reporting, demo, v1.0 release
+- [x] **M8: Polish:** Sonnet 5.6 support, cost reporting, v1.0 release
+
+**Next:** record eval results against real Claude models (see [Results](#results-with-claude)), and host
+a public demo.
 
 ## Tools
 
@@ -189,11 +209,13 @@ ledger-agent-mcp chat "Pay Bob $25 for lunch" \
 
 Paid Bob 25.00 USD for lunch. Your balance is now 75.00 USD.
 
-[3 turns · 2 tool calls · 360 tokens · 0.062s]
+[3 turns · 2 tool calls · 360 tokens · ~$0.0012 · 0.062s]
 ```
 
+*Illustrative output.* Each task ends with its turns, tool calls, tokens, estimated cost and time.
+
 Leave out the task for an interactive prompt. Choose the model with `--model` or `ANTHROPIC_MODEL`
-(default `claude-sonnet-5-6`).
+(default `claude-sonnet-5-6`). Costs are estimated from the published prices in `pricing.py`.
 
 ### How the agent loop is bounded
 
@@ -282,6 +304,12 @@ hiding the approval id, a new `intent_id` on retry) and check that the scorer fa
 **Running against Claude in CI.** The *Evals (Claude)* workflow is manual-only because it costs
 money. Add an `ANTHROPIC_API_KEY` repository secret, then go to **Actions → Evals (Claude) → Run
 workflow**. The report appears in the job summary and as a downloadable artifact.
+
+### Results with Claude
+
+Not recorded yet. Run **Actions → Evals (Claude) → Run workflow** with an `ANTHROPIC_API_KEY` secret
+set; the report gives the pass rate by category, every failure with its reason, tokens, latency and
+cost. Results will be added here, failures included, since what a model gets wrong is the useful part.
 
 ## Development
 
