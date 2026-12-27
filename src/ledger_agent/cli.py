@@ -89,10 +89,15 @@ def print_event(kind: str, data) -> None:
         print(f"\n{data}\n")
 
 
-def print_summary(result) -> None:
+def print_summary(result, model_name: str | None = None) -> None:
+    from .pricing import estimate_cost, format_cost
+
     tokens = result.input_tokens + result.output_tokens
+    cost = estimate_cost(model_name or "", result.input_tokens, result.output_tokens)
+    price = f" · ~{format_cost(cost)}" if cost is not None else ""
     note = "" if result.succeeded else f" · stopped: {result.stopped_because}"
-    print(f"[{result.turns} turns · {len(result.tool_calls)} tool calls · {tokens:,} tokens · {result.seconds}s{note}]")
+    print(f"[{result.turns} turns · {len(result.tool_calls)} tool calls · {tokens:,} tokens{price} · "
+          f"{result.seconds}s{note}]")
 
 
 @asynccontextmanager
@@ -115,7 +120,7 @@ async def run_chat(tasks, model, system: str, connect=stdio_server_client) -> li
             result = await run_agent(task, client, model, system=system, on_event=print_event)
             if not result.succeeded:
                 print(result.final_text)
-            print_summary(result)
+            print_summary(result, getattr(model, "model", None))
             results.append(result)
     return results
 
@@ -180,7 +185,7 @@ def _evals(args) -> int:
 
     print(f"Running {len(tasks)} task(s) x{args.repeat} with {model_name}")
     results = anyio.run(lambda: run_suite(tasks, make_model, args.repeat, args.concurrency, progress))
-    summary = summarize(results)
+    summary = summarize(results, model_name)
     report = write_report(Path(args.out), model_name, summary, results)
     print("\n" + report)
     if step_summary := os.environ.get("GITHUB_STEP_SUMMARY"):

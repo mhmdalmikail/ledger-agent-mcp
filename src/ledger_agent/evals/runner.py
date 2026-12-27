@@ -8,6 +8,7 @@ from pathlib import Path
 
 import anyio
 
+from ..pricing import estimate_cost, format_cost
 from .scoring import ReferenceModel, TaskResult, run_task
 from .tasks import Task
 
@@ -33,7 +34,7 @@ async def run_suite(tasks: list[Task], make_model, repeat: int = 1, concurrency:
     return sorted(results, key=lambda r: order[r.id])
 
 
-def summarize(results: list[TaskResult]) -> dict:
+def summarize(results: list[TaskResult], model_name: str | None = None) -> dict:
     by_category: dict[str, list[TaskResult]] = defaultdict(list)
     for r in results:
         by_category[r.category].append(r)
@@ -50,7 +51,15 @@ def summarize(results: list[TaskResult]) -> dict:
         "avg_tokens": round(statistics.mean(r.input_tokens + r.output_tokens for r in results)) if results else 0,
         "avg_seconds": round(statistics.mean(seconds), 2) if results else 0,
         "p95_seconds": round(seconds[int(0.95 * (len(seconds) - 1))], 2) if results else 0,
+        **_costs(results, model_name),
     }
+
+
+def _costs(results: list[TaskResult], model_name: str | None) -> dict:
+    costs = [estimate_cost(model_name or "", r.input_tokens, r.output_tokens) for r in results]
+    if not results or any(c is None for c in costs):
+        return {"total_cost_usd": None, "avg_cost_usd": None}
+    return {"total_cost_usd": round(sum(costs), 6), "avg_cost_usd": round(sum(costs) / len(costs), 6)}
 
 
 def markdown_report(model_name: str, summary: dict, results: list[TaskResult]) -> str:
@@ -58,7 +67,9 @@ def markdown_report(model_name: str, summary: dict, results: list[TaskResult]) -
         f"## Eval results: `{model_name}`",
         "",
         f"**{summary['passed']}/{summary['runs']} passed ({summary['pass_rate']:.0%})** · "
-        f"avg {summary['avg_tokens']:,} tokens · avg {summary['avg_seconds']}s · p95 {summary['p95_seconds']}s",
+        f"avg {summary['avg_tokens']:,} tokens · avg {summary['avg_seconds']}s · p95 {summary['p95_seconds']}s"
+        + (f" · {format_cost(summary['avg_cost_usd'])} per task, {format_cost(summary['total_cost_usd'])} total"
+           if summary.get("total_cost_usd") is not None else ""),
         "",
         "| Category | Runs | Pass rate |",
         "|---|---|---|",
