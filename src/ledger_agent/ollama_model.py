@@ -61,8 +61,10 @@ class OllamaModel:
         self.model = model if is_ollama(model) else PREFIX + model  # shown in reports; "free" in pricing
         self.name = self.model[len(PREFIX):]
         self.host = (host or os.environ.get("OLLAMA_HOST", "http://localhost:11434")).rstrip("/")
-        # Local models are slow on a laptop; one tool-calling turn can take a while.
-        self.http = http or httpx.AsyncClient(timeout=httpx.Timeout(300.0, connect=5.0))
+        # Local models are slow on a laptop; one tool-calling turn can take a while. A system proxy
+        # (which Python reads from Windows settings) must not intercept requests to this machine.
+        local = httpx.URL(self.host).host in ("localhost", "127.0.0.1", "::1")
+        self.http = http or httpx.AsyncClient(timeout=httpx.Timeout(300.0, connect=5.0), trust_env=not local)
         self.context_tokens = context_tokens  # the system prompt + tool schemas outgrow Ollama's small default
         self._ids = itertools.count(1)
 

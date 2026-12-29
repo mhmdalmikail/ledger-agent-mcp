@@ -99,3 +99,8 @@ async def test_full_agent_run_through_mcp(mcp_client_for):
         result = await run_agent("What's my balance?", client, model)
     assert result.succeeded and result.final_text == "You have 42.00 USD."
     assert result.tool_calls[0].name == "get_balance" and not result.tool_calls[0].is_error
+
+
+def test_local_ollama_ignores_system_proxies():
+    assert OllamaModel("m").http._trust_env is False
+    assert OllamaModel("m", host="http://gpu-box.internal:11434").http._trust_env is True
