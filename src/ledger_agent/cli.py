@@ -22,6 +22,13 @@ from .guardrails import GuardrailStore, default_store_path
 from .server import format_amount
 
 
+def _utf8_console() -> None:
+    """Windows consoles and pipes often default to a legacy code page that can't print ✓, → or ·."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and (stream.encoding or "").lower() not in ("utf-8", "utf8"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ledger-agent-mcp")
     sub = parser.add_subparsers(dest="command")
@@ -45,6 +52,8 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("approve", "deny"):
         sub.add_parser(name, help=f"{name} a pending request").add_argument("approval_id")
     args = parser.parse_args(argv)
+    if args.command not in (None, "serve"):  # serve's stdout carries the MCP protocol; leave it alone
+        _utf8_console()
 
     if args.command in (None, "serve"):
         from .server import main as serve
@@ -141,7 +150,7 @@ def _chat(args) -> int:
     else:
         print("Set ANTHROPIC_API_KEY, or use a free local model with --model ollama:<name>.", file=sys.stderr)
         return 2
-    contacts = json.loads(open(args.contacts).read()) if args.contacts else {}
+    contacts = json.loads(open(args.contacts, encoding="utf-8").read()) if args.contacts else {}
     system = build_system_prompt(args.account, contacts)
 
     def interactive():
@@ -206,7 +215,7 @@ def _evals(args) -> int:
     report = write_report(Path(args.out), model_name, summary, results)
     print("\n" + report)
     if step_summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(step_summary, "a") as fh:
+        with open(step_summary, "a", encoding="utf-8") as fh:
             fh.write(report)
     return 0 if summary["pass_rate"] >= args.min_pass_rate else 1
 

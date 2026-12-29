@@ -87,8 +87,8 @@ def write_report(out_dir: Path, model_name: str, summary: dict, results: list[Ta
     report = markdown_report(model_name, summary, results)
     payload = {"model": model_name, "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
                "summary": summary, "results": [r.to_dict() for r in results]}
-    (out_dir / "results.json").write_text(json.dumps(payload, indent=2))
-    (out_dir / "report.md").write_text(report)
+    (out_dir / "results.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    (out_dir / "report.md").write_text(report, encoding="utf-8")
     return report
 
 
