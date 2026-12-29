@@ -16,6 +16,8 @@ PRICES_PER_MTOK: dict[str, tuple[float, float]] = {
 
 
 def estimate_cost(model: str, input_tokens: int, output_tokens: int) -> float | None:
+    if model.startswith("ollama:"):
+        return 0.0  # runs on your own machine
     prices = PRICES_PER_MTOK.get(model)
     if prices is None:
         return None
@@ -25,4 +27,6 @@ def estimate_cost(model: str, input_tokens: int, output_tokens: int) -> float | 
 def format_cost(usd: float | None) -> str:
     if usd is None:
         return "cost unknown"
+    if usd == 0:
+        return "free (local)"
     return f"${usd:.4f}" if usd < 0.01 else f"${usd:.2f}"

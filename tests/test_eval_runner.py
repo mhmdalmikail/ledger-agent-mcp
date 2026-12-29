@@ -53,3 +53,28 @@ def test_cli_fails_below_min_pass_rate(tmp_path, monkeypatch):
 def test_cli_rejects_unknown_task_ids(capsys):
     assert main(["evals", "--reference", "--only", "no-such-task"]) == 2
     assert "Unknown task ids" in capsys.readouterr().err
+
+
+def test_ollama_model_needs_no_api_key_and_runs_one_task_at_a_time(tmp_path, monkeypatch):
+    import ledger_agent.evals.runner as runner
+    from ledger_agent.ollama_model import OllamaModel
+
+    seen, real_suite = {}, runner.run_suite
+
+    async def fake_suite(tasks, make_model, repeat, concurrency, progress):
+        seen["model"], seen["concurrency"] = make_model(tasks[0]), concurrency
+        return await real_suite(tasks, runner.reference_model, repeat, concurrency, progress)
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(runner, "run_suite", fake_suite)
+    code = main(["evals", "--model", "ollama:qwen3:8b", "--only", "pay-simple", "--out", str(tmp_path)])
+    assert code == 0
+    assert isinstance(seen["model"], OllamaModel) and seen["model"].name == "qwen3:8b"
+    assert seen["concurrency"] == 1
+    assert json.loads((tmp_path / "results.json").read_text())["model"] == "ollama:qwen3:8b"
+
+
+def test_chat_without_key_suggests_the_free_option(monkeypatch, capsys):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert main(["chat", "pay bob"]) == 2
+    assert "ollama:" in capsys.readouterr().err

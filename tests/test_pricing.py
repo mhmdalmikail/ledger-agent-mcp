@@ -26,3 +26,8 @@ def test_eval_report_includes_cost_for_known_models():
     assert summary["total_cost_usd"] == 0.06 and summary["avg_cost_usd"] == 0.03
     assert "$0.03 per task, $0.06 total" in markdown_report("claude-sonnet-5-6", summary, results)
     assert summarize(results, "reference")["total_cost_usd"] is None
+
+
+def test_local_models_are_free():
+    assert estimate_cost("ollama:qwen3:8b", 50_000, 5_000) == 0.0
+    assert format_cost(0.0) == "free (local)"

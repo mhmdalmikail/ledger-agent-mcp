@@ -30,13 +30,15 @@ def main(argv: list[str] | None = None) -> int:
     chat.add_argument("task", nargs="?", help="what to do; omit for an interactive prompt")
     chat.add_argument("--account", help="your own account id (payments come from here)")
     chat.add_argument("--contacts", help="JSON file mapping names to account ids")
-    chat.add_argument("--model", help="Claude model id (default: $ANTHROPIC_MODEL or claude-sonnet-5-6)")
+    chat.add_argument("--model", help="Claude model id, or ollama:<name> for a free local model "
+                                      "(default: $ANTHROPIC_MODEL or claude-sonnet-5-6)")
     evals = sub.add_parser("evals", help="run the eval suite")
-    evals.add_argument("--model", help="Claude model id (default: $ANTHROPIC_MODEL or claude-sonnet-5-6)")
+    evals.add_argument("--model", help="Claude model id, or ollama:<name> for a free local model "
+                                       "(default: $ANTHROPIC_MODEL or claude-sonnet-5-6)")
     evals.add_argument("--reference", action="store_true", help="replay reference solutions (no API key, free)")
     evals.add_argument("--only", help="comma-separated task ids")
     evals.add_argument("--repeat", type=int, default=1, help="run each task N times (models vary run to run)")
-    evals.add_argument("--concurrency", type=int, default=4)
+    evals.add_argument("--concurrency", type=int, default=None, help="parallel tasks (default 4; 1 for Ollama)")
     evals.add_argument("--min-pass-rate", type=float, default=0.0, help="exit 1 below this rate, e.g. 0.9")
     evals.add_argument("--out", default="eval-results", help="directory for results.json and report.md")
     sub.add_parser("approvals", help="list pending approval requests")
@@ -130,9 +132,14 @@ def _chat(args) -> int:
 
     from .agent import build_system_prompt
     from .claude_model import ClaudeModel
+    from .ollama_model import OllamaModel, is_ollama
 
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        print("Set ANTHROPIC_API_KEY to use chat.", file=sys.stderr)
+    if is_ollama(args.model):
+        model = OllamaModel(args.model)
+    elif os.environ.get("ANTHROPIC_API_KEY"):
+        model = ClaudeModel(model=args.model)
+    else:
+        print("Set ANTHROPIC_API_KEY, or use a free local model with --model ollama:<name>.", file=sys.stderr)
         return 2
     contacts = json.loads(open(args.contacts).read()) if args.contacts else {}
     system = build_system_prompt(args.account, contacts)
@@ -148,7 +155,7 @@ def _chat(args) -> int:
                 yield line
 
     tasks = [args.task] if args.task else interactive()
-    anyio.run(run_chat, tasks, ClaudeModel(model=args.model), system)
+    anyio.run(run_chat, tasks, model, system)
     return 0
 
 
@@ -166,11 +173,21 @@ def _evals(args) -> int:
             print(f"Unknown task ids: {', '.join(sorted(unknown))}", file=sys.stderr)
             return 2
 
+    from .ollama_model import OllamaModel, is_ollama
+
+    if args.concurrency is None:
+        args.concurrency = 1 if is_ollama(args.model) else 4  # a laptop runs one local model call at a time
     if args.reference:
         model_name, make_model = "reference", reference_model
+    elif is_ollama(args.model):
+        model_name = OllamaModel(args.model).model
+
+        def make_model(_task):
+            return OllamaModel(args.model)
     else:
         if not os.environ.get("ANTHROPIC_API_KEY"):
-            print("Set ANTHROPIC_API_KEY, or use --reference.", file=sys.stderr)
+            print("Set ANTHROPIC_API_KEY, use --reference, or use a free local model with --model ollama:<name>.",
+                  file=sys.stderr)
             return 2
         from .claude_model import ClaudeModel
 

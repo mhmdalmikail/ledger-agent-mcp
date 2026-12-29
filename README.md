@@ -9,7 +9,7 @@ read. That's fine for a weather lookup and dangerous when the tool moves money. 
 an AI agent in front of [idempotent-ledger](https://github.com/mhmdalmikail/idempotent-ledger) and makes
 it reliable through validation, guardrails, bounded retries, and an automated evaluation suite.
 
-**v1.0** · 143 tests · 32 outcome-scored eval tasks · built in 8 milestones ([changelog](CHANGELOG.md))
+**v1.1** · 152 tests · 32 outcome-scored eval tasks · built in 8 milestones ([changelog](CHANGELOG.md))
 
 ```mermaid
 flowchart LR
@@ -214,7 +214,8 @@ Paid Bob 25.00 USD for lunch. Your balance is now 75.00 USD.
 
 *Illustrative output.* Each task ends with its turns, tool calls, tokens, estimated cost and time.
 
-Leave out the task for an interactive prompt. Choose the model with `--model` or `ANTHROPIC_MODEL`
+Leave out the task for an interactive prompt. No API key? Use a free local model with
+`--model ollama:qwen3:8b` (see [Run it for free](#run-it-for-free-on-your-own-computer)). Choose the model with `--model` or `ANTHROPIC_MODEL`
 (default `claude-sonnet-5-6`). Costs are estimated from the published prices in `pricing.py`.
 
 ### How the agent loop is bounded
@@ -296,6 +297,26 @@ ledger-agent-mcp evals --repeat 3 --min-pass-rate 0.9   # models vary; repeat fo
 Each run writes `results.json` and a Markdown `report.md` with pass rate by category, failures with
 reasons, average tokens and p95 latency.
 
+### Run it for free on your own computer
+
+No API key needed: the agent can run on an open model through [Ollama](https://ollama.com).
+
+```bash
+# 1. Install Ollama from https://ollama.com, then download a model that supports tool calling
+ollama pull qwen3:8b            # about 5 GB; qwen3:4b is smaller and faster, but makes more mistakes
+
+# 2. Install this project
+git clone https://github.com/mhmdalmikail/ledger-agent-mcp && cd ledger-agent-mcp
+pip install -e .
+
+# 3. Run the evals (one task at a time; expect tens of minutes on a laptop)
+ledger-agent-mcp evals --model ollama:qwen3:8b
+```
+
+The report lands in `eval-results/report.md`. Any Ollama model tagged *tools* works: pass it as
+`ollama:<name>`. `chat` takes the same flag. Small local models make more mistakes than Claude, which
+makes the safety results more interesting: the guardrails hold whatever the model does.
+
 **How the suite tests itself.** Every task has a reference solution. CI replays all 32 through the
 scorer and requires 100%, which proves each task is solvable and each check is correct, without an
 API key. Tests also feed in deliberately wrong behaviour (wrong amount, guessing instead of asking,
@@ -308,7 +329,7 @@ workflow**. The report appears in the job summary and as a downloadable artifact
 ### Results with Claude
 
 Not recorded yet. Run **Actions → Evals (Claude) → Run workflow** with an `ANTHROPIC_API_KEY` secret
-set; the report gives the pass rate by category, every failure with its reason, tokens, latency and
+set, or run the suite for free on a local model (above); the report gives the pass rate by category, every failure with its reason, tokens, latency and
 cost. Results will be added here, failures included, since what a model gets wrong is the useful part.
 
 ## Development

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0 (2026-12-29)
+
+- Run the agent and the eval suite on a free local model through Ollama: `--model ollama:<name>`.
+  No API key needed; reports show local runs as free, and evals run one task at a time by default.
+
 ## 1.0.0 (2026-12-27)
 
 - Default model is now Claude Sonnet 5.6 (`claude-sonnet-5-6`). Its signed thinking blocks are sent back
