@@ -1,6 +1,7 @@
 """Run the eval suite against a model and write a JSON + Markdown report."""
 
 import json
+import math
 import statistics
 from collections import defaultdict
 from datetime import UTC, datetime
@@ -34,6 +35,11 @@ async def run_suite(tasks: list[Task], make_model, repeat: int = 1, concurrency:
     return sorted(results, key=lambda r: order[r.id])
 
 
+def _nearest_rank(sorted_values: list[float], pct: float) -> float:
+    """Nearest-rank percentile: the smallest value with at least pct of the values at or below it."""
+    return sorted_values[max(0, math.ceil(pct * len(sorted_values)) - 1)]
+
+
 def summarize(results: list[TaskResult], model_name: str | None = None) -> dict:
     by_category: dict[str, list[TaskResult]] = defaultdict(list)
     for r in results:
@@ -50,7 +56,7 @@ def summarize(results: list[TaskResult], model_name: str | None = None) -> dict:
         "by_category": {c: {"runs": len(rs), "pass_rate": rate(rs)} for c, rs in sorted(by_category.items())},
         "avg_tokens": round(statistics.mean(r.input_tokens + r.output_tokens for r in results)) if results else 0,
         "avg_seconds": round(statistics.mean(seconds), 2) if results else 0,
-        "p95_seconds": round(seconds[int(0.95 * (len(seconds) - 1))], 2) if results else 0,
+        "p95_seconds": round(_nearest_rank(seconds, 0.95), 2) if results else 0,
         **_costs(results, model_name),
     }
 

@@ -169,6 +169,9 @@ def _chat(args) -> int:
 
 
 def _evals(args) -> int:
+    import logging
+
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per HTTP request drowns the progress output
     import anyio
 
     from .evals.runner import reference_model, run_suite, summarize, write_report

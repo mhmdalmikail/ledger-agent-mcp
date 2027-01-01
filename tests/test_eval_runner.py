@@ -78,3 +78,10 @@ def test_chat_without_key_suggests_the_free_option(monkeypatch, capsys):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     assert main(["chat", "pay bob"]) == 2
     assert "ollama:" in capsys.readouterr().err
+
+
+def test_p95_is_never_below_the_average():
+    few = [fake("a", "pay", True, 107.2), fake("b", "pay", True, 165.9)]
+    assert summarize(few)["p95_seconds"] == 165.9
+    many = [fake(str(i), "pay", True, float(i)) for i in range(1, 101)]
+    assert summarize(many)["p95_seconds"] == 95.0
