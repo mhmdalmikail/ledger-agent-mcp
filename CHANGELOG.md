@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0 (2027-01-02)
+
+- First real eval run: qwen3:8b on a laptop through Ollama, 31/31 scored tasks passed (1 infrastructure
+  timeout). Raw output in `docs/evals/2027-01-01-qwen3-8b`.
+- Fixes found by running on Windows: UTF-8 files and console, proxy bypass for local Ollama, temp-file
+  cleanup that antivirus can block, per-task error isolation, nearest-rank p95.
+- Expected amounts in answers match by value in any common format (fixes a scorer false negative).
+- Ollama read timeout raised to 900 s (`OLLAMA_TIMEOUT_SECONDS`).
+
 ## 1.1.0 (2026-12-29)
 
 - Run the agent and the eval suite on a free local model through Ollama: `--model ollama:<name>`.
