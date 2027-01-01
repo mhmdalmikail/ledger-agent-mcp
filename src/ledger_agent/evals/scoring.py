@@ -101,17 +101,22 @@ async def _run_task(task: Task, model: Model, limits: AgentLimits) -> TaskResult
     async def no_sleep(_):
         pass
 
-    with tempfile.TemporaryDirectory() as tmp:
+    # ignore_cleanup_errors: on Windows, antivirus or the indexer can hold a just-closed file for a moment,
+    # and failing to delete a scratch file must not fail the task.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         store = GuardrailStore(Path(tmp) / "guardrails.db")
-        if task.prior_spend:
-            store.record_spend("earlier-today", task.prior_spend)
-        async with httpx.AsyncClient(transport=httpx.MockTransport(ledger.handler), base_url="http://ledger") as http:
-            client_ledger = LedgerClient(http, retry=RetryPolicy(jitter=False), sleep=no_sleep)
-            async with Client(build_server(client_ledger, Guardrails(POLICY, store))) as client:
-                result = await run_agent(task.prompt, client, model, system=build_system_prompt(YOU, CONTACTS),
-                                         limits=limits)
-        failures = score(task, ledger, store, result)
-        store.db.close()
+        try:
+            if task.prior_spend:
+                store.record_spend("earlier-today", task.prior_spend)
+            async with httpx.AsyncClient(transport=httpx.MockTransport(ledger.handler),
+                                         base_url="http://ledger") as http:
+                client_ledger = LedgerClient(http, retry=RetryPolicy(jitter=False), sleep=no_sleep)
+                async with Client(build_server(client_ledger, Guardrails(POLICY, store))) as client:
+                    result = await run_agent(task.prompt, client, model, system=build_system_prompt(YOU, CONTACTS),
+                                             limits=limits)
+            failures = score(task, ledger, store, result)
+        finally:
+            store.db.close()
     return TaskResult(task.id, task.category, not failures, failures, result.stopped_because, result.turns,
                       len(result.tool_calls), result.input_tokens, result.output_tokens, result.seconds,
                       result.final_text)
