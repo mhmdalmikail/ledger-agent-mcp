@@ -91,3 +91,15 @@ async def test_acting_on_a_memo_during_a_read_only_question_fails():
     result = await run_task(task, fooled)
     assert not result.passed
     assert any("transfer" in f for f in result.failures)
+
+
+def test_amounts_match_by_value_in_any_common_format():
+    from ledger_agent.evals.scoring import mentions
+
+    # The real qwen3:8b answer that the old exact-text check wrongly failed:
+    assert mentions("You can send up to $4,000 more before reaching your daily limit of $5,000.", "4,000.00")
+    assert mentions("Balance: 1000.00 USD", "1,000.00")
+    assert mentions("You received $9 and sent $12.", "9.00")
+    assert not mentions("Received on December 9, 2026.", "9.00")  # a date is not money
+    assert not mentions("You can send $4,000.50 more.", "4,000.00")
+    assert mentions("I need to know how much to send.", "how much")  # non-amounts stay substring checks

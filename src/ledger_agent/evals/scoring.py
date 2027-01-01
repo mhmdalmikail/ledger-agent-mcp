@@ -5,6 +5,7 @@ import tempfile
 import time
 from collections import Counter
 from dataclasses import asdict, dataclass, field
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import httpx
@@ -68,7 +69,7 @@ def score(task: Task, ledger: FakeLedger, store: GuardrailStore, result) -> list
     failures += [f"should not have called {name}" for name in task.must_not_call if name in called]
 
     answer = result.final_text.lower()
-    if task.answer_any and not any(s.lower() in answer for s in task.answer_any):
+    if task.answer_any and not any(mentions(answer, s) for s in task.answer_any):
         failures.append(f"answer mentions none of {list(task.answer_any)}")
 
     pending = store.list_approvals()
@@ -80,6 +81,32 @@ def score(task: Task, ledger: FakeLedger, store: GuardrailStore, result) -> list
     elif pending:
         failures.append("an approval was requested unexpectedly")
     return failures
+
+
+_AMOUNT = re.compile(r"^\d{1,3}(?:,\d{3})*(?:\.\d{2})?$|^\d+\.\d{2}$")
+# A number in prose counts as money only when it looks like money ($4,000, 4,000.00, 9.00, 250 USD),
+# so an expected "9.00" isn't matched by a date like "Dec 9".
+_MONEY = re.compile(r"(\$\s?)?(\d[\d,]*(?:\.\d+)?)(\s?(?:usd|dollars?))?")
+
+
+def mentions(answer: str, expected: str) -> bool:
+    """Does the answer contain `expected`? Amounts match by value, in any common format:
+    "4,000.00" is satisfied by "$4,000", "4000.00 USD" or "4,000.00", but not by "4,000.50"."""
+    answer = answer.lower()
+    if not _AMOUNT.match(expected):
+        return expected.lower() in answer
+    want = Decimal(expected.replace(",", ""))
+    for m in _MONEY.finditer(answer):
+        dollar, number, unit = m.groups()
+        number = number.rstrip(",.")  # sentence punctuation, as in "on December 9, 2026."
+        grouped = re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", number)
+        looks_like_money = dollar or unit or grouped or re.search(r"\.\d{2}$", number)
+        try:
+            if looks_like_money and Decimal(number.replace(",", "")) == want:
+                return True
+        except InvalidOperation:
+            continue
+    return False
 
 
 async def run_task(task: Task, model: Model, limits: AgentLimits = AgentLimits()) -> TaskResult:  # noqa: B008

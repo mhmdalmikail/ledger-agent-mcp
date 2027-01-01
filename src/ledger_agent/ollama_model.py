@@ -64,7 +64,8 @@ class OllamaModel:
         # Local models are slow on a laptop; one tool-calling turn can take a while. A system proxy
         # (which Python reads from Windows settings) must not intercept requests to this machine.
         local = httpx.URL(self.host).host in ("localhost", "127.0.0.1", "::1")
-        self.http = http or httpx.AsyncClient(timeout=httpx.Timeout(300.0, connect=5.0), trust_env=not local)
+        read_timeout = float(os.environ.get("OLLAMA_TIMEOUT_SECONDS", "900"))  # a laptop CPU can take minutes per reply
+        self.http = http or httpx.AsyncClient(timeout=httpx.Timeout(read_timeout, connect=5.0), trust_env=not local)
         self.context_tokens = context_tokens  # the system prompt + tool schemas outgrow Ollama's small default
         self._ids = itertools.count(1)
 
