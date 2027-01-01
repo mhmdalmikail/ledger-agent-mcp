@@ -2,6 +2,7 @@
 
 import re
 import tempfile
+import time
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -82,6 +83,19 @@ def score(task: Task, ledger: FakeLedger, store: GuardrailStore, result) -> list
 
 
 async def run_task(task: Task, model: Model, limits: AgentLimits = AgentLimits()) -> TaskResult:  # noqa: B008
+    """Run and score one task. An infrastructure error (model server down, a request cut off when the
+    machine sleeps) fails this task with stopped_because="error" instead of ending the whole suite."""
+    started = time.perf_counter()
+    try:
+        return await _run_task(task, model, limits)
+    except Exception as exc:  # noqa: BLE001 - one broken task must not lose the others' results
+        while isinstance(exc, BaseExceptionGroup) and exc.exceptions:  # MCP's task groups wrap the real cause
+            exc = exc.exceptions[0]
+        return TaskResult(task.id, task.category, False, [f"error: {type(exc).__name__}: {exc}"[:300]], "error",
+                          seconds=round(time.perf_counter() - started, 3))
+
+
+async def _run_task(task: Task, model: Model, limits: AgentLimits) -> TaskResult:
     ledger = build_world(task)
 
     async def no_sleep(_):

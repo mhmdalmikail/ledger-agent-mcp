@@ -85,3 +85,21 @@ def test_p95_is_never_below_the_average():
     assert summarize(few)["p95_seconds"] == 165.9
     many = [fake(str(i), "pay", True, float(i)) for i in range(1, 101)]
     assert summarize(many)["p95_seconds"] == 95.0
+
+
+async def test_a_crashing_model_fails_one_task_not_the_suite():
+    class Flaky:
+        calls = 0
+
+        async def complete(self, system, messages, tools):
+            Flaky.calls += 1
+            raise ConnectionError("model server went away")
+
+    tasks = TASKS[:3]
+    results = await run_suite(tasks, lambda task: Flaky() if task is tasks[1] else reference_model(task),
+                              concurrency=1)
+    assert [r.passed for r in results] == [True, False, True]
+    assert results[1].stopped_because == "error" and "ConnectionError" in results[1].failures[0]
+    summary = summarize(results)
+    assert summary["errors"] == 1
+    assert "infrastructure error" in markdown_report("m", summary, results)
